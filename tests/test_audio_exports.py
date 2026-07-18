@@ -10,6 +10,7 @@ from src.fixsound.core.audio_processor import AudioProcessor, MediaProcessor, bu
 from src.fixsound.core.ffmpeg import binaries
 from src.fixsound.core.media import AudioExportRequest, inspect_media
 from src.fixsound.core.models import AudioSettings
+from src.fixsound.core.presets import VOICEOVER_PROFILES
 
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "FFmpeg is not installed")
@@ -77,6 +78,19 @@ class AudioExportTests(unittest.TestCase):
             finally:
                 wav_result.output_path.unlink(missing_ok=True)
                 mp3_result.output_path.unlink(missing_ok=True)
+
+    def test_professional_audio_export_uses_bundled_engine_and_loudness_stage(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            source = self._make_audio(folder)
+            result = AudioProcessor().process(
+                AudioExportRequest(source, audio_format="wav", settings=VOICEOVER_PROFILES[0].settings)
+            )
+            try:
+                self.assertEqual(result.engine, "deepfilter")
+                self.assertTrue(result.output_path.is_file())
+            finally:
+                result.output_path.unlink(missing_ok=True)
 
     def test_video_to_audio_dispatches_through_media_processor(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

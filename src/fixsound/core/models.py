@@ -22,13 +22,23 @@ class AudioSettings:
 
     # Professional speech-engine controls.
     engine: str = "auto"
+    voiceover_profile: str = "natural"
     noise_strength: float = 0.0
+    dialogue_enhance: float = 0.0
+    mud_cut_db: float = 0.0
+    air_gain_db: float = 0.0
+    dynamic_eq: bool = False
+    declip: bool = True
+    speech_normalizer: bool = False
     speech_focus: float = 0.0
     dereverb: bool = False
     deesser_strength: float = 0.5
     compressor_amount: float = 0.55
     limiter: bool = True
     target_lufs: float = -16.0
+    true_peak_dbtp: float = -1.5
+    loudness_lra: float = 11.0
+    two_pass_loudnorm: bool = True
     dry_wet: float = 1.0
     channel_mode: str = "preserve"
 
@@ -47,16 +57,28 @@ class AudioSettings:
             raise ValueError("Volume must be between 0.25x and 4x.")
         if self.engine not in {"auto", "deepfilter", "ffmpeg"}:
             raise ValueError("Engine must be auto, deepfilter, or ffmpeg.")
+        if self.voiceover_profile not in {"natural", "broadcast", "interview", "repair", "custom"}:
+            raise ValueError("Unknown voiceover profile.")
         if not 0 <= self.noise_strength <= 1:
             raise ValueError("Noise strength must be between 0 and 1.")
         if not 0 <= self.speech_focus <= 1:
             raise ValueError("Speech focus must be between 0 and 1.")
+        if not 0 <= self.dialogue_enhance <= 1:
+            raise ValueError("Dialogue enhancement must be between 0 and 1.")
+        if not 0 <= self.mud_cut_db <= 12:
+            raise ValueError("Mud cut must be between 0 and 12 dB.")
+        if not -6 <= self.air_gain_db <= 6:
+            raise ValueError("Air gain must be between -6 and 6 dB.")
         if not 0 <= self.deesser_strength <= 1:
             raise ValueError("De-esser strength must be between 0 and 1.")
         if not 0 <= self.compressor_amount <= 1:
             raise ValueError("Compressor amount must be between 0 and 1.")
         if not -24 <= self.target_lufs <= -10:
             raise ValueError("Target loudness must be between -24 and -10 LUFS.")
+        if not -6 <= self.true_peak_dbtp <= -0.1:
+            raise ValueError("True peak must be between -6 and -0.1 dBTP.")
+        if not 1 <= self.loudness_lra <= 20:
+            raise ValueError("Loudness range must be between 1 and 20 LU.")
         if not 0 <= self.dry_wet <= 1:
             raise ValueError("Dry/wet mix must be between 0 and 1.")
         if self.channel_mode not in {"preserve", "mono"}:
@@ -71,6 +93,14 @@ class AudioSettings:
 
 @dataclass(frozen=True)
 class Preset:
+    id: str
+    name: str
+    description: str
+    settings: AudioSettings
+
+
+@dataclass(frozen=True)
+class VoiceoverProfile:
     id: str
     name: str
     description: str

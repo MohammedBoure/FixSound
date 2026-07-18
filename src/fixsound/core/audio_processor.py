@@ -9,7 +9,8 @@ from pathlib import Path
 
 from .engines import EngineError, EngineUnavailable, resolve_engine
 from .ffmpeg import binaries
-from .filters import build_filter_chain, build_post_filter_chain
+from .loudness import LoudnessStats, measure_loudness
+from .filters import build_filter_chain, build_loudness_chain, build_post_filter_chain, build_pre_loudness_chain
 from .media import AudioExportRequest, AudioProcessingResult, MediaError, default_audio_output_path, inspect_media
 from .models import AudioSettings
 from .processor import ProcessingCancelled, ProcessingError, ProgressCallback, MessageCallback, _run_ffmpeg
@@ -58,11 +59,11 @@ def build_audio_extract_command(
     return command
 
 
-def build_audio_post_command(input_wav: Path, temporary_output: Path, settings: AudioSettings, audio_format: str) -> list[str]:
+def build_audio_post_command(input_wav: Path, temporary_output: Path, settings: AudioSettings, audio_format: str, loudness_stats: LoudnessStats | None = None, loudness_only: bool = False) -> list[str]:
     ffmpeg, _ = binaries()
     command = [
         str(ffmpeg), "-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-progress", "pipe:1",
-        "-i", str(input_wav), "-af", build_post_filter_chain(settings), "-ar", "48000",
+        "-i", str(input_wav), "-af", build_loudness_chain(settings, loudness_stats) if loudness_only else build_post_filter_chain(settings, loudness_stats=loudness_stats), "-ar", "48000",
     ]
     if settings.channel_mode == "mono":
         command.extend(["-ac", "1"])
@@ -141,6 +142,15 @@ class AudioProcessor:
                 except OSError:
                     pass
 
+    @staticmethod
+    def _build_pre_loudness_command(input_wav: Path, output_wav: Path, settings: AudioSettings) -> list[str]:
+        ffmpeg, _ = binaries()
+        return [
+            str(ffmpeg), "-hide_banner", "-nostdin", "-y", "-loglevel", "error", "-progress", "pipe:1",
+            "-i", str(input_wav), "-af", build_pre_loudness_chain(settings),
+            "-ar", "48000", "-c:a", "pcm_s16le", "-f", "wav", str(output_wav),
+        ]
+
     def _process_professional(self, request: AudioExportRequest, temporary_output: Path, duration: float, engine: object, progress: ProgressCallback | None, message: MessageCallback | None, cancel_event: threading.Event) -> None:
         workdir = Path(tempfile.mkdtemp(prefix="fixsound-audio-job-"))
         input_wav = workdir / "input.wav"
@@ -166,17 +176,31 @@ class AudioProcessor:
                 raise ProcessingCancelled("Processing cancelled.")
             if message:
                 message("Applying voiceover filters and encoding the output...")
-            _run_ffmpeg(
-                build_audio_post_command(enhanced, processed_wav, request.settings, "wav"),
-                request.duration_seconds or duration,
-                progress, message, cancel_event, 0.7, 0.82,
-            )
-            encoding_settings = AudioSettings(loudnorm=False, limiter=False, channel_mode=request.settings.channel_mode)
-            _run_ffmpeg(
-                build_audio_post_command(processed_wav, temporary_output, encoding_settings, request.audio_format),
-                request.duration_seconds or duration,
-                progress, message, cancel_event, 0.82, 1.0,
-            )
+            if request.settings.two_pass_loudnorm and request.settings.loudnorm:
+                pre_loudness = workdir / "pre-loudness.wav"
+                _run_ffmpeg(
+                    self._build_pre_loudness_command(enhanced, pre_loudness, request.settings),
+                    request.duration_seconds or duration,
+                    progress, message, cancel_event, 0.7, 0.78,
+                )
+                stats = measure_loudness(
+                    pre_loudness,
+                    request.settings.target_lufs,
+                    request.settings.true_peak_dbtp,
+                    request.settings.loudness_lra,
+                    cancel_event,
+                )
+                _run_ffmpeg(
+                    build_audio_post_command(pre_loudness, temporary_output, request.settings, request.audio_format, stats, loudness_only=True),
+                    request.duration_seconds or duration,
+                    progress, message, cancel_event, 0.78, 1.0,
+                )
+            else:
+                _run_ffmpeg(
+                    build_audio_post_command(enhanced, temporary_output, request.settings, request.audio_format),
+                    request.duration_seconds or duration,
+                    progress, message, cancel_event, 0.7, 1.0,
+                )
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
 

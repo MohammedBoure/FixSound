@@ -125,14 +125,17 @@ class DeepFilterEngine(NoiseEngine):
             raise EngineError("The extracted input audio does not exist.")
         output_dir.mkdir(parents=True, exist_ok=True)
         assert self.binary_path is not None
+        attenuation_limit = max(4.0, min(100.0, settings.effective_noise_strength * 100.0))
         command = [
             str(self.binary_path),
             "--compensate-delay",
+            "--atten-lim-db",
+            f"{attenuation_limit:.1f}",
             "-o",
             str(output_dir),
         ]
-        if settings.effective_noise_strength >= 0.75:
-            command.append("--pf")
+        if settings.effective_noise_strength >= 0.72:
+            command.extend(["--pf", "--pf-beta", "0.04"])
         command.append(str(input_wav))
         if message:
             message("Removing speech noise with DeepFilterNet...")
