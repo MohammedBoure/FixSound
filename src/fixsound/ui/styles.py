@@ -22,6 +22,11 @@ QLabel#dropTitle { color: #27466f; font-size: 11pt; font-weight: 700; }
 QLabel#dropHint, QLabel#sectionHint { color: #718096; }
 QFrame#softPanel { background: #f5f8fc; border: 1px solid #e1e8f1; border-radius: 8px; }
 QLabel#infoLabel, QLabel#softPanelText { color: #52647d; }
+QLabel#fieldLabel { color: #405571; font-weight: 650; }
+QLabel#analysisLabel { background: #f5f8fc; color: #355174; border: 1px solid #e1e8f1; border-radius: 8px; padding: 8px 10px; }
+QLabel#engineStatus { color: #718096; padding: 2px 0; }
+QLabel#engineStatus[available="true"] { color: #16815f; }
+QLabel#engineStatus[available="false"] { color: #b65b2b; }
 QLabel#outputPath { color: #334e72; font-family: "Consolas"; }
 QCheckBox { color: #334155; spacing: 7px; }
 QCheckBox:disabled { color: #9aa8b8; }
