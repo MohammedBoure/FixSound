@@ -220,4 +220,20 @@ class MediaProcessor:
             return self.audio.process(request, progress, message, cancel_event)
         if request.start_seconds is not None or request.duration_seconds is not None:
             raise MediaError("Video export currently uses the full source duration.")
-        return self.video.process(request.source_path, request.settings, progress, message, cancel_event)
+        result = self.video.process(request.source_path, request.settings, progress, message, cancel_event)
+        output_path = result.output_path
+        if request.output_path is not None and request.output_path.resolve() != result.output_path.resolve():
+            if request.output_path.exists():
+                raise MediaError("The selected output file already exists.")
+            request.output_path.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(result.output_path, request.output_path)
+            output_path = request.output_path
+        return AudioProcessingResult(
+            request.source_path,
+            output_path,
+            result.duration,
+            result.engine,
+            "video",
+            "mp4",
+            result.warning,
+        )

@@ -13,7 +13,7 @@ from .engines import EngineError, FfmpegSpeechEngine, resolve_engine
 from .ffmpeg import _creation_flags, binaries
 from .filters import build_post_filter_chain
 from .models import AudioSettings, PreviewRequest
-from .processor import media_info
+from .media import inspect_media
 
 
 class PreviewError(RuntimeError):
@@ -64,7 +64,7 @@ def _run(command: list[str], cancel_event: Event | None = None) -> str:
 
 def render_preview(request: PreviewRequest, cancel_event: Event | None = None, message: MessageCallback | None = None) -> Path:
     request.validate()
-    info = media_info(request.input_path)
+    info = inspect_media(request.input_path).info
     if request.start_seconds >= info.duration:
         raise PreviewError("Preview start is beyond the end of the video.")
     actual_duration = min(request.duration_seconds, info.duration - request.start_seconds)

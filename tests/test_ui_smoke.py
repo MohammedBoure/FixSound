@@ -29,7 +29,7 @@ class UiSmokeTests(unittest.TestCase):
         window.language_combo.setCurrentIndex(window.language_combo.findData("en"))
         self.assertEqual(window.title_label.text(), "FixSound")
         window.language_combo.setCurrentIndex(window.language_combo.findData("ar"))
-        self.assertEqual(window.process_button.text(), "تحسين الكلام")
+        self.assertEqual(window.process_button.text(), "تحسين وتصدير")
 
 
 if __name__ == "__main__":
