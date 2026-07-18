@@ -18,8 +18,13 @@ class UiSmokeTests(unittest.TestCase):
     def test_main_window_builds_with_presets_and_bilingual_controls(self) -> None:
         window = MainWindow()
         self.addCleanup(window.close)
+        window.show()
+        self.app.processEvents()
         self.assertEqual(window.preset_combo.count(), 6)
         self.assertTrue(window.process_button.isEnabled())
+        self.assertFalse(window.log_edit.isVisible())
+        window.log_label.click()
+        self.assertTrue(window.log_edit.isVisible())
         self.assertIn(window.language_code, {"ar", "en"})
         window.language_combo.setCurrentIndex(window.language_combo.findData("en"))
         self.assertEqual(window.title_label.text(), "FixSound")
