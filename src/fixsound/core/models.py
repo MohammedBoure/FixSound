@@ -7,8 +7,9 @@ from typing import Any
 
 @dataclass
 class AudioSettings:
-    """User-facing audio filter settings."""
+    """User-facing settings for human-speech enhancement."""
 
+    # Legacy FFmpeg denoise value is kept for presets and fast mode.
     denoise: float = 0.0
     hum_removal: bool = False
     highpass_hz: int = 0
@@ -18,6 +19,18 @@ class AudioSettings:
     loudnorm: bool = True
     deesser: bool = False
     volume: float = 1.0
+
+    # Professional speech-engine controls.
+    engine: str = "auto"
+    noise_strength: float = 0.0
+    speech_focus: float = 0.0
+    dereverb: bool = False
+    deesser_strength: float = 0.5
+    compressor_amount: float = 0.55
+    limiter: bool = True
+    target_lufs: float = -16.0
+    dry_wet: float = 1.0
+    channel_mode: str = "preserve"
 
     def validate(self) -> None:
         if not 0 <= self.denoise <= 40:
@@ -32,6 +45,28 @@ class AudioSettings:
             raise ValueError("Equalizer gain must be between -12 and 12 dB.")
         if not 0.25 <= self.volume <= 4:
             raise ValueError("Volume must be between 0.25x and 4x.")
+        if self.engine not in {"auto", "deepfilter", "ffmpeg"}:
+            raise ValueError("Engine must be auto, deepfilter, or ffmpeg.")
+        if not 0 <= self.noise_strength <= 1:
+            raise ValueError("Noise strength must be between 0 and 1.")
+        if not 0 <= self.speech_focus <= 1:
+            raise ValueError("Speech focus must be between 0 and 1.")
+        if not 0 <= self.deesser_strength <= 1:
+            raise ValueError("De-esser strength must be between 0 and 1.")
+        if not 0 <= self.compressor_amount <= 1:
+            raise ValueError("Compressor amount must be between 0 and 1.")
+        if not -24 <= self.target_lufs <= -10:
+            raise ValueError("Target loudness must be between -24 and -10 LUFS.")
+        if not 0 <= self.dry_wet <= 1:
+            raise ValueError("Dry/wet mix must be between 0 and 1.")
+        if self.channel_mode not in {"preserve", "mono"}:
+            raise ValueError("Channel mode must be preserve or mono.")
+
+    @property
+    def effective_noise_strength(self) -> float:
+        """Map the legacy dB control to a useful neural-engine strength."""
+
+        return max(self.noise_strength, min(1.0, self.denoise / 32.0))
 
 
 @dataclass(frozen=True)
@@ -90,3 +125,49 @@ class MediaInfo:
             channels=int(audio.get("channels") or 0),
         )
 
+
+@dataclass(frozen=True)
+class WaveformData:
+    duration: float
+    sample_rate: int
+    values: tuple[float, ...]
+
+
+@dataclass(frozen=True)
+class AudioAnalysis:
+    path: Path
+    duration: float
+    integrated_lufs: float | None
+    true_peak_dbfs: float | None
+    noise_floor_dbfs: float | None
+    speech_activity: float
+    clipping: bool
+    hum_frequency: int | None
+    silence_ratio: float
+    waveform: WaveformData
+
+
+@dataclass(frozen=True)
+class PreviewRequest:
+    input_path: Path
+    start_seconds: float
+    duration_seconds: float
+    settings: AudioSettings
+    kind: str = "enhanced"
+
+    def validate(self) -> None:
+        if self.kind not in {"original", "enhanced"}:
+            raise ValueError("Preview kind must be original or enhanced.")
+        if self.start_seconds < 0:
+            raise ValueError("Preview start cannot be negative.")
+        if not 1 <= self.duration_seconds <= 60:
+            raise ValueError("Preview duration must be between 1 and 60 seconds.")
+        self.settings.validate()
+
+
+@dataclass(frozen=True)
+class EngineStatus:
+    name: str
+    available: bool
+    version: str
+    message: str
