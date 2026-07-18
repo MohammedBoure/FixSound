@@ -1,5 +1,5 @@
 #define AppName "FixSound"
-#define AppVersion "0.1.0"
+#define AppVersion "0.2.0"
 #define AppPublisher "MohammedBoure"
 #define AppExeName "FixSound.exe"
 #define SourceDir "..\dist\FixSound"

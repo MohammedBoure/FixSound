@@ -17,7 +17,7 @@ def main() -> int:
     app = QApplication(sys.argv)
     app.setApplicationName("FixSound")
     app.setOrganizationName("MohammedBoure")
-    app.setApplicationVersion("0.1.0")
+    app.setApplicationVersion("0.2.0")
     window = MainWindow()
     window.show()
     return app.exec()

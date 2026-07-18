@@ -91,6 +91,8 @@ class AudioProcessor:
         output_path = request.output_path or default_audio_output_path(request.source_path, request.audio_format)
         if output_path.resolve() == request.source_path.resolve():
             raise MediaError("The original file cannot be overwritten.")
+        if request.output_path is not None and output_path.exists():
+            raise MediaError("The selected output file already exists.")
         output_path.parent.mkdir(parents=True, exist_ok=True)
         temporary_output = output_path.with_name(f".{output_path.stem}.tmp-{uuid.uuid4().hex}{output_path.suffix}")
         if shutil.disk_usage(output_path.parent).free < 25 * 1024 * 1024:
