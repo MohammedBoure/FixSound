@@ -1,0 +1,32 @@
+from __future__ import annotations
+
+import os
+import unittest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QApplication
+
+from src.fixsound.ui.main_window import MainWindow
+
+
+class UiSmokeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_main_window_builds_with_presets_and_bilingual_controls(self) -> None:
+        window = MainWindow()
+        self.addCleanup(window.close)
+        self.assertEqual(window.preset_combo.count(), 6)
+        self.assertTrue(window.process_button.isEnabled())
+        self.assertIn(window.language_code, {"ar", "en"})
+        window.language_combo.setCurrentIndex(window.language_combo.findData("en"))
+        self.assertEqual(window.title_label.text(), "FixSound")
+        window.language_combo.setCurrentIndex(window.language_combo.findData("ar"))
+        self.assertEqual(window.process_button.text(), "تحسين الصوت")
+
+
+if __name__ == "__main__":
+    unittest.main()
+
