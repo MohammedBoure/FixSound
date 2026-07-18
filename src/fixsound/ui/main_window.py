@@ -3,8 +3,9 @@ from __future__ import annotations
 import threading
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, QThread, Qt, QObject, Signal, Slot
+from PySide6.QtCore import QSettings, QThread, Qt, QObject, QUrl, Signal, Slot
 from PySide6.QtGui import QCloseEvent, QDragEnterEvent, QDropEvent
+from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -20,6 +21,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QProgressBar,
+    QSlider,
     QSpinBox,
     QTextEdit,
     QVBoxLayout,
@@ -29,6 +31,7 @@ from PySide6.QtWidgets import (
 from ..core.ffmpeg import DependencyError
 from ..core.models import AudioSettings, MediaInfo
 from ..core.presets import PRESETS, get_preset
+from ..core.preview import PreviewError, remove_preview, render_audio_preview
 from ..core.processor import ProcessingCancelled, ProcessingError, ProcessingResult, VideoProcessor, media_info, output_path_for
 from .styles import APP_STYLESHEET
 
@@ -67,6 +70,28 @@ TEXT = {
 }
 
 
+TEXT["en"].update({
+    "preview": "Audio preview",
+    "preview_start": "Start (seconds)",
+    "preview_duration": "Duration (seconds)",
+    "render_preview": "Render preview",
+    "play_pause": "Play / Pause",
+    "stop": "Stop",
+    "previewing": "Rendering previewâ€¦",
+    "preview_ready": "Preview ready",
+    "preview_error": "Preview error",
+})
+TEXT["ar"].update({
+    "preview": "\u0627\u0644\u0645\u0639\u0627\u064a\u0646\u0629 \u0627\u0644\u0635\u0648\u062a\u064a\u0629",
+    "preview_start": "\u0627\u0644\u0628\u062f\u0627\u064a\u0629 (\u062b\u0648\u0627\u0646\u064d)",
+    "preview_duration": "\u0627\u0644\u0645\u062f\u0629 (\u062b\u0648\u0627\u0646\u064d)",
+    "render_preview": "\u0625\u0646\u0634\u0627\u0621 \u0645\u0639\u0627\u064a\u0646\u0629",
+    "play_pause": "\u062a\u0634\u063a\u064a\u0644 / \u0625\u064a\u0642\u0627\u0641",
+    "stop": "\u0625\u064a\u0642\u0627\u0641",
+    "previewing": "\u062c\u0627\u0631\u064d \u0625\u0646\u0634\u0627\u0621 \u0627\u0644\u0645\u0639\u0627\u064a\u0646\u0629â€¦",
+    "preview_ready": "\u0627\u0644\u0645\u0639\u0627\u064a\u0646\u0629 \u062c\u0627\u0647\u0632\u0629",
+    "preview_error": "\u062e\u0637\u0623 \u0641\u064a \u0627\u0644\u0645\u0639\u0627\u064a\u0646\u0629",
+})
 class ProcessingWorker(QObject):
     progress = Signal(int)
     message = Signal(str)
@@ -97,6 +122,30 @@ class ProcessingWorker(QObject):
             self.failed.emit(str(exc), False)
 
 
+class PreviewWorker(QObject):
+    finished = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, input_path: Path, settings: AudioSettings, start_seconds: float, duration_seconds: float) -> None:
+        super().__init__()
+        self.input_path = input_path
+        self.settings = settings
+        self.start_seconds = start_seconds
+        self.duration_seconds = duration_seconds
+
+    @Slot()
+    def run(self) -> None:
+        try:
+            output = render_audio_preview(
+                self.input_path,
+                self.settings,
+                self.start_seconds,
+                self.duration_seconds,
+            )
+            self.finished.emit(str(output))
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -107,10 +156,21 @@ class MainWindow(QMainWindow):
         self.thread: QThread | None = None
         self.worker: ProcessingWorker | None = None
         self.cancel_event: threading.Event | None = None
+        self.preview_thread: QThread | None = None
+        self.preview_worker: PreviewWorker | None = None
+        self.preview_path: Path | None = None
+        self.audio_output = QAudioOutput(self)
+        self.audio_output.setVolume(1.0)
+        self.media_player = QMediaPlayer(self)
+        self.media_player.setAudioOutput(self.audio_output)
+        self._close_after_preview = False
         self._build_ui()
         self._restore_settings()
         self.retranslate_ui()
         self.setAcceptDrops(True)
+        self.media_player.positionChanged.connect(self._preview_position_changed)
+        self.media_player.durationChanged.connect(self._preview_duration_changed)
+        self.media_player.playbackStateChanged.connect(lambda _state: None)
         self.setStyleSheet(APP_STYLESHEET)
 
     def _build_ui(self) -> None:
@@ -154,6 +214,43 @@ class MainWindow(QMainWindow):
         self.hum_check = QCheckBox(); self.compressor_check = QCheckBox(); self.loudnorm_check = QCheckBox(); self.deesser_check = QCheckBox()
         advanced_layout.addWidget(self.hum_check); advanced_layout.addWidget(self.compressor_check); advanced_layout.addWidget(self.loudnorm_check); advanced_layout.addWidget(self.deesser_check)
         self._advanced_widgets = [self.denoise_spin, self.highpass_spin, self.lowpass_spin, self.eq_spin, self.volume_spin, self.hum_check, self.compressor_check, self.loudnorm_check, self.deesser_check]
+        self.preview_group = QGroupBox()
+        preview_layout = QVBoxLayout(self.preview_group)
+        preview_row = QHBoxLayout()
+        self.preview_start_label = QLabel()
+        self.preview_start_spin = QDoubleSpinBox()
+        self.preview_start_spin.setRange(0, 86400)
+        self.preview_start_spin.setDecimals(1)
+        self.preview_start_spin.setSingleStep(0.5)
+        self.preview_duration_label = QLabel()
+        self.preview_duration_spin = QDoubleSpinBox()
+        self.preview_duration_spin.setRange(1, 60)
+        self.preview_duration_spin.setValue(8)
+        self.preview_duration_spin.setDecimals(1)
+        self.preview_duration_spin.setSingleStep(0.5)
+        self.preview_start_spin.valueChanged.connect(self._sync_preview_bounds)
+        preview_row.addWidget(self.preview_start_label)
+        preview_row.addWidget(self.preview_start_spin)
+        preview_row.addWidget(self.preview_duration_label)
+        preview_row.addWidget(self.preview_duration_spin)
+        preview_layout.addLayout(preview_row)
+        preview_buttons = QHBoxLayout()
+        self.preview_render_button = QPushButton()
+        self.preview_render_button.clicked.connect(self._start_preview)
+        self.preview_play_button = QPushButton()
+        self.preview_play_button.clicked.connect(self._toggle_preview)
+        self.preview_play_button.setEnabled(False)
+        self.preview_stop_button = QPushButton()
+        self.preview_stop_button.clicked.connect(self._stop_preview)
+        self.preview_stop_button.setEnabled(False)
+        preview_buttons.addWidget(self.preview_render_button)
+        preview_buttons.addWidget(self.preview_play_button)
+        preview_buttons.addWidget(self.preview_stop_button)
+        preview_layout.addLayout(preview_buttons)
+        self.preview_slider = QSlider(Qt.Horizontal)
+        self.preview_slider.setRange(0, 0)
+        self.preview_slider.sliderMoved.connect(self.media_player.setPosition)
+        preview_layout.addWidget(self.preview_slider)
 
         self.output_group = QGroupBox(); output_layout = QVBoxLayout(self.output_group)
         self.output_hint = QLabel(); self.output_path_label = QLabel(); self.output_path_label.setWordWrap(True)
@@ -166,7 +263,7 @@ class MainWindow(QMainWindow):
         self.log_edit = QTextEdit(); self.log_edit.setReadOnly(True); self.log_edit.setMaximumHeight(105)
 
         root = QWidget(); layout = QVBoxLayout(root); layout.setContentsMargins(26, 22, 26, 22)
-        layout.addLayout(header); layout.addSpacing(10); layout.addWidget(self.file_group); layout.addWidget(self.processing_group); layout.addWidget(self.advanced_group); layout.addWidget(self.output_group); layout.addWidget(self.progress_bar); layout.addWidget(self.status_label); layout.addLayout(buttons); layout.addWidget(self.log_label); layout.addWidget(self.log_edit)
+        layout.addLayout(header); layout.addSpacing(10); layout.addWidget(self.file_group); layout.addWidget(self.processing_group); layout.addWidget(self.advanced_group); layout.addWidget(self.preview_group); layout.addWidget(self.output_group); layout.addWidget(self.progress_bar); layout.addWidget(self.status_label); layout.addLayout(buttons); layout.addWidget(self.log_label); layout.addWidget(self.log_edit)
         self.setCentralWidget(root)
 
     def _restore_settings(self) -> None:
@@ -183,9 +280,9 @@ class MainWindow(QMainWindow):
         self.processing_group.setTitle(self._t("preset")); self.preset_label.setText(self._t("preset")); self.advanced_group.setTitle(self._t("advanced")); self.custom_check.setText(self._t("custom"))
         self.denoise_label.setText(self._t("denoise")); self.highpass_label.setText(self._t("highpass")); self.lowpass_label.setText(self._t("lowpass")); self.eq_label.setText(self._t("eq")); self.volume_label.setText(self._t("volume"))
         self.hum_check.setText(self._t("hum")); self.compressor_check.setText(self._t("compressor")); self.loudnorm_check.setText(self._t("loudnorm")); self.deesser_check.setText(self._t("deesser"))
-        self.output_group.setTitle(self._t("output")); self.output_hint.setText(self._t("output_hint")); self.process_button.setText(self._t("improve")); self.cancel_button.setText(self._t("cancel")); self.status_label.setText(self._t("ready")); self.log_label.setText(self._t("log"))
+        self.output_group.setTitle(self._t("output")); self.output_hint.setText(self._t("output_hint")); self.preview_group.setTitle(self._t("preview")); self.preview_start_label.setText(self._t("preview_start")); self.preview_duration_label.setText(self._t("preview_duration")); self.preview_render_button.setText(self._t("render_preview")); self.preview_play_button.setText(self._t("play_pause")); self.preview_stop_button.setText(self._t("stop")); self.process_button.setText(self._t("improve")); self.cancel_button.setText(self._t("cancel")); self.status_label.setText(self._t("ready")); self.log_label.setText(self._t("log"))
         for index, preset in enumerate(PRESETS): self.preset_combo.setItemText(index, self._preset_display_name(preset.id))
-        self._preset_changed(self.preset_combo.currentIndex()); self._refresh_output_label(); self._update_info_label()
+        self._preset_changed(self.preset_combo.currentIndex()); self._refresh_output_label(); self._update_info_label(); self._sync_preview_bounds()
 
     def _preset_display_name(self, preset_id: str) -> str:
         ar_names = {"light": "تنظيف خفيف", "speech": "وضوح الكلام", "strong": "إزالة ضجيج قوية", "hum": "طنين كهربائي", "loudness": "توازن مستوى الصوت", "low-volume": "تسجيل منخفض"}
@@ -207,6 +304,7 @@ class MainWindow(QMainWindow):
             if url.isLocalFile(): self._select_file(Path(url.toLocalFile())); event.acceptProposedAction(); return
 
     def _select_file(self, path: Path) -> None:
+        self._stop_preview(delete=True)
         self.selected_path = path; self.selected_info = None; self.file_edit.setText(str(path)); self.status_label.setText(self._t("analyzing")); self._append_log(f"Analyzing: {path}")
         try:
             self.selected_info = media_info(path); self.status_label.setText(self._t("ready")); self._append_log("Media analysis completed.")
@@ -214,13 +312,107 @@ class MainWindow(QMainWindow):
             self.status_label.setText(self._t("missing_engine")); QMessageBox.critical(self, self._t("error"), self._t("missing_engine"))
         except ProcessingError as exc:
             self.status_label.setText(str(exc)); QMessageBox.warning(self, self._t("error"), str(exc))
-        self._refresh_output_label(); self._update_info_label()
+        self._refresh_output_label(); self._update_info_label(); self._sync_preview_bounds()
 
     def _update_info_label(self) -> None:
         if not self.selected_info: self.info_label.setText(self._t("no_info")); return
         info = self.selected_info; size = f"{info.width}×{info.height}" if info.width and info.height else "video"; audio = info.audio_codec or "audio"
         self.info_label.setText(self._t("video_info").format(size=size, duration=info.duration_text, audio=audio, rate=info.sample_rate or "?"))
 
+    def _sync_preview_bounds(self) -> None:
+        if not self.selected_info:
+            self.preview_start_spin.setMaximum(86400)
+            return
+        self.preview_start_spin.setMaximum(max(0.0, self.selected_info.duration))
+        available = max(1.0, min(60.0, self.selected_info.duration - self.preview_start_spin.value()))
+        self.preview_duration_spin.setMaximum(available)
+        if self.preview_duration_spin.value() > available:
+            self.preview_duration_spin.setValue(available)
+
+    def _start_preview(self) -> None:
+        if not self.selected_path or not self.selected_info:
+            QMessageBox.information(self, self._t("error"), self._t("choose_file"))
+            return
+        if self.preview_thread and self.preview_thread.isRunning():
+            return
+        try:
+            settings = self._settings_for_job()
+            settings.validate()
+        except ValueError as exc:
+            QMessageBox.warning(self, self._t("error"), f"{self._t('invalid')}\n{exc}")
+            return
+        self._stop_preview(delete=True)
+        self.preview_thread = QThread(self)
+        self.preview_worker = PreviewWorker(
+            self.selected_path,
+            settings,
+            self.preview_start_spin.value(),
+            self.preview_duration_spin.value(),
+        )
+        self.preview_worker.moveToThread(self.preview_thread)
+        self.preview_worker.finished.connect(self._preview_finished)
+        self.preview_worker.failed.connect(self._preview_failed)
+        self.preview_worker.finished.connect(self.preview_thread.quit)
+        self.preview_worker.failed.connect(self.preview_thread.quit)
+        self.preview_worker.finished.connect(self.preview_worker.deleteLater)
+        self.preview_worker.failed.connect(self.preview_worker.deleteLater)
+        self.preview_thread.finished.connect(self._preview_thread_finished)
+        self.preview_thread.started.connect(self.preview_worker.run)
+        self.preview_render_button.setEnabled(False)
+        self.preview_play_button.setEnabled(False)
+        self.preview_stop_button.setEnabled(False)
+        self.status_label.setText(self._t("previewing"))
+        self._append_log("Rendering audio preview.")
+        self.preview_thread.start()
+
+    @Slot(str)
+    def _preview_finished(self, path: str) -> None:
+        self.preview_path = Path(path)
+        self.media_player.setSource(QUrl.fromLocalFile(path))
+        self.preview_play_button.setEnabled(True)
+        self.preview_stop_button.setEnabled(True)
+        self.status_label.setText(self._t("preview_ready"))
+        self._append_log(f"Preview ready: {path}")
+        self.media_player.play()
+
+    @Slot(str)
+    def _preview_failed(self, detail: str) -> None:
+        self.status_label.setText(self._t("preview_error"))
+        self._append_log(detail)
+        QMessageBox.warning(self, self._t("preview_error"), detail)
+
+    def _preview_thread_finished(self) -> None:
+        self.preview_render_button.setEnabled(True)
+        if self.preview_thread:
+            self.preview_thread.deleteLater()
+        self.preview_thread = None
+        self.preview_worker = None
+        if self._close_after_preview:
+            self._close_after_preview = False
+            self.close()
+
+    def _toggle_preview(self) -> None:
+        if self.media_player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+            self.media_player.pause()
+        else:
+            self.media_player.play()
+
+    def _stop_preview(self, delete: bool = False) -> None:
+        self.media_player.stop()
+        self.preview_slider.setValue(0)
+        if delete and self.preview_path:
+            remove_preview(self.preview_path)
+            self.preview_path = None
+            self.media_player.setSource(QUrl())
+            self.preview_play_button.setEnabled(False)
+            self.preview_stop_button.setEnabled(False)
+
+    def _preview_position_changed(self, position: int) -> None:
+        if not self.preview_slider.isSliderDown():
+            self.preview_slider.setValue(position)
+
+    def _preview_duration_changed(self, duration: int) -> None:
+        self.preview_slider.setRange(0, max(0, duration))
     def _refresh_output_label(self) -> None:
         self.output_path_label.setText(str(output_path_for(self.selected_path)) if self.selected_path else self._t("no_info"))
 
@@ -277,5 +469,11 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if self.thread and self.thread.isRunning(): self._cancel_processing(); event.ignore(); return
+        if self.preview_thread and self.preview_thread.isRunning():
+            self._close_after_preview = True
+            self.media_player.stop()
+            event.ignore()
+            return
+        self._stop_preview(delete=True)
         self.settings_store.setValue("language", self.language_code); event.accept()
 
